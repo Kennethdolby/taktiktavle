@@ -1525,49 +1525,47 @@
       return (formations[formation] || formations['4-3-3']).map(c => ({ ...c, y: mapY(c.y, Boolean(c.isGk)) }));
     }
 
-    function buildNameByNumberMap(allTeamAPlayers) {
-      const nameByNum = new Map();
-      allTeamAPlayers.forEach(p => {
-        const numKey = String(p.num ?? '').trim();
-        const playerName = String(p.name ?? '').trim();
-        if (!numKey) return;
-        const isGeneric = !playerName || /^spiller$/i.test(playerName) || /^reserve\s+\d+$/i.test(playerName);
-        if (!nameByNum.has(numKey) && !isGeneric) {
-          nameByNum.set(numKey, playerName);
+    function pickNearestSlotForPlayer(player, availableSlots) {
+      const px = typeof player.savedX === 'number'
+        ? player.savedX
+        : (player.element && canvas.width > 0 ? parseFloat(player.element.style.left) / canvas.width : 0.5);
+      const py = typeof player.savedY === 'number'
+        ? player.savedY
+        : (player.element && canvas.height > 0 ? parseFloat(player.element.style.top) / canvas.height : 0.7);
+
+      let bestIdx = 0;
+      let bestScore = Infinity;
+
+      availableSlots.forEach((slot, i) => {
+        // Vægt y lidt højere end x, så en forsvarer i bunden bliver i forsvaret
+        // og en angriber i toppen bliver i angrebet ved formationsskift.
+        const dy = (py - slot.y) * 1.4;
+        const dx = (px - slot.x) * 1.0;
+        const score = dx * dx + dy * dy;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = i;
         }
       });
-      allTeamAPlayers.forEach(p => {
-        const numKey = String(p.num ?? '').trim();
-        const playerName = String(p.name ?? '').trim();
-        if (numKey && playerName && !nameByNum.has(numKey)) {
-          nameByNum.set(numKey, playerName);
-        }
-      });
-      return nameByNum;
+
+      return availableSlots.splice(bestIdx, 1)[0];
     }
 
     function applyFormation(formation) {
       const coords = getCoordsForFormation(formation, false);
       const gkSlot = coords.find(c => c.isGk) || coords[0];
-      const outfieldSlots = coords.filter(c => c !== gkSlot);
+      const outfieldSlots = coords.filter(c => c !== gkSlot).map(c => ({ ...c }));
 
-      const allTeamA = deduplicatePieces(
-        pieces.filter(p => p.team && p.team.startsWith('team-a') && p.type === 'player')
+      const activeTeamA = deduplicatePieces(
+        pieces.filter(p => p.team && p.team.startsWith('team-a') && !p.onBench && p.type === 'player')
       );
-      const nameByNum = buildNameByNumberMap(allTeamA);
-
-      const activeTeamA = allTeamA.filter(p => !p.onBench);
 
       if (activeTeamA.length > 0) {
         const existingGk = activeTeamA.find(p => p.team.includes('gk'));
         const remainingOutfield = activeTeamA.filter(p => p !== existingGk);
 
         if (existingGk) {
-          const gkNum = String(gkSlot.num);
-          const lockedGkName = nameByNum.get(gkNum) || existingGk.name || gkSlot.name;
           existingGk.team = 'team-a gk';
-          existingGk.num = gkNum;
-          existingGk.name = lockedGkName;
           existingGk.savedX = gkSlot.x;
           existingGk.savedY = gkSlot.y;
           if (!existingGk.element) {
@@ -1585,14 +1583,22 @@
           existingGk.element.style.top = `${gkSlot.y * canvas.height}px`;
         }
 
-        remainingOutfield.forEach((player, idx) => {
-          const slot = outfieldSlots[idx] || { x: 0.5, y: 0.75, num: String(idx + 12), name: 'Spiller' };
-          const slotNum = String(slot.num);
-          const lockedName = nameByNum.get(slotNum) || player.name || slot.name || 'Spiller';
+        // Sorter spillere fra bunden (forsvar) til toppen (angreb), så spillere længst nede
+        // sikrer sig forsvarspladserne først ved skift til en formation med flere forsvarere.
+        const sortedOutfield = [...remainingOutfield].sort((a, b) => {
+          const ay = typeof a.savedY === 'number' ? a.savedY : (a.element && canvas.height > 0 ? parseFloat(a.element.style.top) / canvas.height : 0.7);
+          const by = typeof b.savedY === 'number' ? b.savedY : (b.element && canvas.height > 0 ? parseFloat(b.element.style.top) / canvas.height : 0.7);
+          return by - ay;
+        });
+
+        sortedOutfield.forEach(player => {
+          const slot = availableSlotsFallback(outfieldSlots);
+          function availableSlotsFallback(slotsArr) {
+            if (slotsArr.length > 0) return pickNearestSlotForPlayer(player, slotsArr);
+            return { x: 0.5, y: 0.75 };
+          }
 
           player.team = 'team-a';
-          player.num = slotNum;
-          player.name = lockedName;
           player.savedX = slot.x;
           player.savedY = slot.y;
           if (!player.element) {
@@ -1616,8 +1622,7 @@
       }
 
       coords.forEach(c => {
-        const lockedName = nameByNum.get(String(c.num)) || c.name;
-        createPieceElement('player', c.x * canvas.width, c.y * canvas.height, c.isGk ? 'team-a gk' : 'team-a', c.num, lockedName, null, false, c.x, c.y);
+        createPieceElement('player', c.x * canvas.width, c.y * canvas.height, c.isGk ? 'team-a gk' : 'team-a', c.num, c.name, null, false, c.x, c.y);
       });
       saveData();
       renderBenchUI();
